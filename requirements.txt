@@ -1,5 +1,7 @@
 langgraph==1.2.25
 langchain==1.5.2
+langchain-core==1.9.0
+langchain-text-splitters==1.2.0
 langchain-groq==1.2.1
 langchain-community==0.4.2
 tavily-python==0.8.5

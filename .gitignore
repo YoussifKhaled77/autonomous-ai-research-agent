@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
 *.py[cod]
+*.whl
 .env
 .env.*
 !.env.example
@@ -17,5 +18,7 @@ research_projects/*
 !research_projects/.gitkeep
 reports/*
 !reports/.gitkeep
+!reports/architecture.mmd
+!reports/project_overview.pdf
 documents/*
 !documents/.gitkeep
