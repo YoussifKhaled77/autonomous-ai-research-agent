@@ -1,0 +1,32 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	planning(planning)
+	agent(agent)
+	tools(tools)
+	evaluation(evaluation)
+	more_research(more_research)
+	report(report)
+	human_review(human_review)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> planning;
+	agent -. &nbsp;end&nbsp; .-> __end__;
+	agent -.-> evaluation;
+	agent -.-> human_review;
+	agent -.-> tools;
+	evaluation -.-> more_research;
+	evaluation -.-> report;
+	human_review -. &nbsp;end&nbsp; .-> __end__;
+	human_review -.-> agent;
+	more_research --> agent;
+	planning --> agent;
+	report -. &nbsp;end&nbsp; .-> __end__;
+	report -.-> agent;
+	tools --> agent;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc
