@@ -3,6 +3,9 @@ from pathlib import Path
 
 import pytest
 
+from langchain_core.embeddings import FakeEmbeddings
+from langchain_chroma import Chroma
+
 from src.memory import database
 from src.memory import vector_store
 from src.tools import analysis
@@ -133,3 +136,30 @@ def test_vector_index_uses_stable_ids_and_preserves_page_source_metadata(monkeyp
         "page": 3,
         "chunk": 0,
     }
+
+
+def test_chroma_collection_persists_local_documents_across_reopen(tmp_path):
+    collection_name = "test_research_docs"
+    location = str(tmp_path / "chroma")
+    first = Chroma(
+        collection_name=collection_name,
+        embedding_function=FakeEmbeddings(size=8),
+        persist_directory=location,
+    )
+    first.add_texts(
+        ["A source-backed research passage."],
+        metadatas=[{"source_id": "paper-1", "page": 7}],
+        ids=["paper-1:7:0"],
+    )
+    del first
+
+    reopened = Chroma(
+        collection_name=collection_name,
+        embedding_function=FakeEmbeddings(size=8),
+        persist_directory=location,
+    )
+    saved = reopened.get_by_ids(["paper-1:7:0"])
+
+    assert len(saved) == 1
+    assert saved[0].page_content == "A source-backed research passage."
+    assert saved[0].metadata == {"source_id": "paper-1", "page": 7}

@@ -1,10 +1,17 @@
 """Run the five live research scenarios and write truthful JSONL results."""
 
 import json
+import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
 
+import arxiv
+import httpx
+import requests
+from groq import APIError
+from langgraph.errors import GraphRecursionError
 from langgraph.types import Command
 from rich.console import Console
 
@@ -15,6 +22,18 @@ from src.memory import database
 
 RESULTS_PATH = ROOT_DIR / "evaluation_results.jsonl"
 console = Console()
+EVALUATION_ERRORS = (
+    APIError,
+    arxiv.ArxivError,
+    httpx.HTTPError,
+    requests.RequestException,
+    OSError,
+    GraphRecursionError,
+    sqlite3.Error,
+    RuntimeError,
+    TimeoutError,
+    ValueError,
+)
 
 
 def run_evaluations(output_path: Path = RESULTS_PATH) -> list[dict[str, Any]]:
@@ -68,8 +87,41 @@ def _run_scenario(scenario: dict[str, Any], started: float) -> dict[str, Any]:
     settings = get_settings()
     state = initial_state(project, settings.max_iterations)
     application = build_graph()
-    config = {"configurable": {"thread_id": project["id"]}}
-    result = application.invoke(state, config=config)
+    config = {
+        "configurable": {"thread_id": project["id"]},
+        "recursion_limit": 120,
+    }
+    try:
+        result = application.invoke(state, config=config)
+    except EVALUATION_ERRORS as exc:
+        snapshot = application.get_state(config)
+        partial = snapshot.values or {}
+        return {
+            "scenario_id": scenario["id"],
+            "query": scenario["query"],
+            "status": "failed",
+            "success": False,
+            "tools_used": [item.get("tool") for item in partial.get("tool_history", [])],
+            "tool_arguments": [
+                item.get("arguments") for item in partial.get("tool_history", [])
+            ],
+            "tool_results": [
+                item.get("result") for item in partial.get("tool_history", [])
+            ],
+            "sources_collected": len(partial.get("sources", [])),
+            "approval_required": False,
+            "approval_granted": None,
+            "execution_performed": True,
+            "steps_taken": len(partial.get("tool_history", [])),
+            "failed_nodes": [
+                task.name
+                for task in snapshot.tasks
+                if getattr(task, "error", None)
+            ],
+            "pending_nodes": list(snapshot.next),
+            "errors": [_safe_error_message(exc)],
+            "duration_seconds": round(time.perf_counter() - started, 3),
+        }
     snapshot = application.get_state(config)
     approval_required = "human_review" in snapshot.next
     approval_granted = False
@@ -108,6 +160,23 @@ def _run_scenario(scenario: dict[str, Any], started: float) -> dict[str, Any]:
         "errors": [result["error"]] if result.get("error") else [],
         "duration_seconds": round(time.perf_counter() - started, 3),
     }
+
+
+def _safe_error_message(error: Exception) -> str:
+    """Include nested causes while keeping configured credentials out of logs."""
+    messages = []
+    current: BaseException | None = error
+    seen: set[int] = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        messages.append(f"{type(current).__name__}: {current}")
+        current = current.__cause__ or current.__context__
+    message = " <- ".join(messages)
+    for name in ("GROQ_API_KEY", "TAVILY_API_KEY", "SMTP_PASSWORD"):
+        secret = os.getenv(name)
+        if secret:
+            message = message.replace(secret, "[REDACTED]")
+    return message
 
 
 if __name__ == "__main__":

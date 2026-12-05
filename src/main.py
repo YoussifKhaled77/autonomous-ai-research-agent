@@ -79,7 +79,10 @@ def resume_project() -> None:
 def run_project(project: dict, state: dict) -> None:
     """Run a checkpointed graph and pause for explicit external-action approval."""
     application = build_graph()
-    config = {"configurable": {"thread_id": project["id"]}}
+    config = {
+        "configurable": {"thread_id": project["id"]},
+        "recursion_limit": 120,
+    }
     console.print(f"\n[bold]Research objective:[/bold] {project['objective']}")
     result = application.invoke(state, config=config)
     snapshot = application.get_state(config)

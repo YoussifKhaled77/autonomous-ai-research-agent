@@ -19,23 +19,21 @@ MAX_PDF_BYTES = 50 * 1024 * 1024
 
 
 @tool
-def web_search(query: str, max_results: int = 5) -> str:
+def web_search(query: str, max_results: int = 3) -> str:
     """Search the public web for current evidence using Tavily.
 
-    Use for current information, technical documentation, institutional sources,
-    and follow-up queries. `query` should be focused; `max_results` is 1-8.
-    Returns JSON results containing title, URL, relevant extract, date when
-    available, and relevance score. Requires TAVILY_API_KEY. Search snippets are
-    discovery evidence, not a substitute for checking the original source.
-    Can raise a clear configuration error or a Tavily/network exception.
+    Search current web pages, documentation, and institutional sources. `query`
+    is focused text; `max_results` is 1-3. Returns JSON title, URL, excerpt,
+    date, and relevance score. Requires TAVILY_API_KEY; snippets are discovery
+    leads, not source verification. Configuration, HTTP, and API errors raise.
     """
     settings = get_settings(require_llm=False)
     if not settings.tavily_api_key:
         raise ValueError("TAVILY_API_KEY is required for web search.")
     if not query.strip():
         raise ValueError("Search query cannot be empty.")
-    if not 1 <= max_results <= 8:
-        raise ValueError("max_results must be between 1 and 8.")
+    if not 1 <= max_results <= 3:
+        raise ValueError("max_results must be between 1 and 3.")
 
     response = TavilyClient(api_key=settings.tavily_api_key).search(
         query=query.strip(),
@@ -48,7 +46,7 @@ def web_search(query: str, max_results: int = 5) -> str:
         {
             "title": item.get("title", ""),
             "url": item.get("url", ""),
-            "content": item.get("content", ""),
+            "content": item.get("content", "")[:1200],
             "published_date": item.get("published_date"),
             "score": item.get("score"),
             "source_type": "web",
@@ -59,20 +57,18 @@ def web_search(query: str, max_results: int = 5) -> str:
 
 
 @tool
-def search_academic_papers(query: str, max_results: int = 5) -> str:
+def search_academic_papers(query: str, max_results: int = 3) -> str:
     """Discover academic papers in arXiv and return traceable metadata.
 
-    Use when a research question needs scholarly literature, abstracts, authors,
-    publication dates, DOI identifiers, or public PDF URLs. `query` is an arXiv
-    search expression or topic; `max_results` is 1-10. Returns JSON records with
-    title, authors, abstract, date, DOI, paper URL, PDF URL, and source type.
-    arXiv includes preprints and is not proof of peer review. Results are limited
-    to arXiv and may omit papers indexed elsewhere. Raises API/network errors.
+    Find scholarly literature by arXiv topic/query. `max_results` is 1-3.
+    Returns JSON title, authors, abstract, date, DOI, paper/PDF URLs, and type.
+    arXiv includes preprints, not necessarily peer-reviewed work; other indexes
+    are not searched. Network/API failures raise.
     """
     if not query.strip():
         raise ValueError("Search query cannot be empty.")
-    if not 1 <= max_results <= 10:
-        raise ValueError("max_results must be between 1 and 10.")
+    if not 1 <= max_results <= 3:
+        raise ValueError("max_results must be between 1 and 3.")
 
     search = arxiv.Search(
         query=query.strip(),
@@ -86,7 +82,7 @@ def search_academic_papers(query: str, max_results: int = 5) -> str:
             {
                 "title": result.title,
                 "authors": [author.name for author in result.authors],
-                "abstract": result.summary,
+                "abstract": result.summary[:1500],
                 "publication_date": (
                     result.published.date().isoformat() if result.published else None
                 ),
@@ -103,12 +99,11 @@ def search_academic_papers(query: str, max_results: int = 5) -> str:
 def download_paper(pdf_url: str, project_id: str) -> str:
     """Download a publicly accessible PDF into the specified research project.
 
-    Use only when a source exposes a direct public PDF URL and its content needs
-    page-level analysis. `pdf_url` must use HTTP or HTTPS; `project_id` must be a
-    UUID created by this application. Returns the local path and download
-    metadata. Files are deduplicated by URL and capped at 50 MiB. This does not
-    bypass paywalls or access controls. Unsupported content, unsafe identifiers,
-    oversized files, HTTP failures, and network timeouts raise explicit errors.
+    Download an openly accessible source PDF for page-level reading.
+    `pdf_url` must be public HTTP(S); `project_id` must be an application UUID.
+    Returns local path/metadata; URL duplicates are reused and files are capped
+    at 50 MiB. Does not bypass restrictions. Unsafe hosts, paths, or HTTP errors
+    raise.
     """
     _validate_pdf_url(pdf_url)
     try:
@@ -223,12 +218,10 @@ def _validate_pdf_url(value: str) -> None:
 def read_pdf(path: str, max_pages: int = 40) -> str:
     """Extract page-numbered text from a downloaded research PDF.
 
-    Use after `download_paper` when evidence must be checked against the paper
-    itself. `path` must be within this application's managed documents directory;
-    `max_pages` is 1-100. Returns JSON with the document path, metadata title,
-    page numbers, and extracted text. Scanned/image-only pages may have no text;
-    no OCR is attempted. Raises an error for invalid paths, corrupt PDFs, or
-    unsupported page limits.
+    Extract page-numbered text from an app-managed PDF. `path` must be under
+    documents/; `max_pages` is 1-100. Returns title, page count, and page/text
+    records. Scanned pages are not OCR'd. Invalid paths, page limits, or corrupt
+    files raise.
     """
     import pymupdf
 

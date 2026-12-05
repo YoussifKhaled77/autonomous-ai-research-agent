@@ -5,7 +5,56 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
 from src.agent.graph import build_graph, initial_state
+from src.agent import graph as graph_module
 from src.memory import database
+
+
+def test_agent_skips_calls_beyond_budget_and_routes_to_evaluation():
+    state = {
+        "messages": [
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "web_search", "args": {"query": "more"}, "id": "call-2"}
+                ],
+            )
+        ],
+        "tool_history": [{"tool": "web_search"}],
+        "max_tool_calls": 1,
+    }
+
+    assert graph_module._route_after_agent(state) == "evaluation"
+    assert graph_module._route_after_evaluation(
+        {"tool_history": [{"tool": "web_search"}], "max_tool_calls": 1}
+    ) == "report"
+
+
+def test_initial_state_applies_safe_per_run_ceilings(monkeypatch):
+    import src.agent.graph as graph_module
+
+    settings = type(
+        "Settings",
+        (),
+        {
+            "max_downloads": 9,
+            "max_tool_calls": 99,
+            "max_execution_seconds": 600,
+        },
+    )()
+    monkeypatch.setattr(graph_module, "get_settings", lambda **_: settings)
+
+    state = initial_state(
+        {
+            "id": "project-id",
+            "title": "Budget test",
+            "objective": "Test bounded execution",
+        },
+        max_iterations=9,
+    )
+
+    assert state["max_iterations"] == 2
+    assert state["max_downloads"] == 2
+    assert state["max_tool_calls"] == 6
 
 
 class ApprovalRequestModel:

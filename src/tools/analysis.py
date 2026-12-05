@@ -15,13 +15,10 @@ def verify_citation_evidence(
 ) -> str:
     """Check whether a supplied citation passage occurs in retrieved source text.
 
-    Use before citing a specific claim to check the source URL and evidence
-    passage. Inputs are the proposed claim, original source URL, quoted passage,
-    source text already retrieved, and optional source page. Returns a structured
-    result distinguishing an exact passage match from a missing passage. An exact
-    text match does not prove that the passage semantically supports the claim;
-    human/model contextual review is still required. This tool cannot fetch URLs
-    or validate inaccessible source content.
+    Compare a claim and quoted `passage` with already retrieved `retrieved_text`;
+    also provide its original `source_url` and optional `page_number`. Returns
+    an exact-match flag and source details. A literal match is not semantic proof,
+    and this tool does not fetch URLs. Empty required fields raise.
     """
     if not claim.strip() or not source_url.strip() or not passage.strip():
         raise ValueError("Claim, source URL, and passage are required.")
@@ -52,11 +49,10 @@ def evaluate_source_quality(
 ) -> str:
     """Classify source provenance without overstating publication quality.
 
-    Use to label source type and identify what should be checked before relying on
-    it. Inputs are title, URL, discovered source type, and optional date. Returns
-    a cautious classification and verification notes. arXiv is identified as a
-    preprint server, not peer review; a DOI alone is not treated as proof of
-    peer-review status. This is a provenance heuristic, not a quality ranking.
+    Classify provenance using title, URL, discovered `source_type`, and optional
+    date. Returns a cautious category and verification notes. arXiv is a preprint
+    server, not proof of peer review; DOI alone also proves no review status.
+    This heuristic is not a quality ranking; missing title/URL raises.
     """
     if not title.strip() or not url.strip():
         raise ValueError("Source title and URL are required.")
@@ -94,12 +90,11 @@ def evaluate_source_quality(
 def compare_evidence_sources(sources_json: str) -> str:
     """Organize evidence from multiple sources for a cautious comparison.
 
-    Use after collecting multiple sources that address related approaches.
-    `sources_json` must be a JSON list of source objects with title, URL, and
-    evidence or abstract fields. Returns their objective and evidence side by
-    side, preserving source identity. The tool does not infer a contradiction or
-    declare a winner; those conclusions require contextual analysis of comparable
-    claims, methods, and datasets. Invalid JSON or non-list input raises an error.
+    Organize at least two JSON source objects with URL and optional title,
+    objective, methodology, evidence, and limitations in `sources_json`.
+    Returns a source-preserving comparison scaffold, not a winner or contradiction
+    claim; compare methods and evidence before drawing conclusions. Invalid JSON
+    or fewer than two sources raises.
     """
     try:
         sources = json.loads(sources_json)

@@ -15,11 +15,12 @@ class Settings:
     groq_api_key: str
     groq_model: str
     tavily_api_key: str
-    max_iterations: int = 8
-    max_sources: int = 12
-    max_downloads: int = 3
-    max_tool_calls: int = 24
+    max_iterations: int = 2
+    max_sources: int = 8
+    max_downloads: int = 2
+    max_tool_calls: int = 6
     max_execution_seconds: int = 600
+    max_tokens_per_call: int = 512
 
 
 def get_settings(require_llm: bool = True) -> Settings:
@@ -44,11 +45,12 @@ def get_settings(require_llm: bool = True) -> Settings:
         groq_api_key=api_key,
         groq_model=model,
         tavily_api_key=os.getenv("TAVILY_API_KEY", "").strip(),
-        max_iterations=_positive_int("MAX_RESEARCH_ITERATIONS", 8),
-        max_sources=_positive_int("MAX_RESEARCH_SOURCES", 12),
-        max_downloads=_positive_int("MAX_RESEARCH_DOWNLOADS", 3),
-        max_tool_calls=_positive_int("MAX_RESEARCH_TOOL_CALLS", 24),
+        max_iterations=_positive_int("MAX_RESEARCH_ITERATIONS", 2),
+        max_sources=_positive_int("MAX_RESEARCH_SOURCES", 8),
+        max_downloads=_positive_int("MAX_RESEARCH_DOWNLOADS", 2),
+        max_tool_calls=_positive_int("MAX_RESEARCH_TOOL_CALLS", 6),
         max_execution_seconds=_positive_int("MAX_RESEARCH_SECONDS", 600),
+        max_tokens_per_call=_positive_int("MAX_GROQ_TOKENS_PER_CALL", 512),
     )
 
 

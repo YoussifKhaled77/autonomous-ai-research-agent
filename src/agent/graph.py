@@ -5,6 +5,7 @@ import time
 from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
+from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_core.tools import BaseTool
 from langchain_groq import ChatGroq
 from langgraph.checkpoint.memory import MemorySaver
@@ -57,7 +58,23 @@ TOOLS: list[BaseTool] = [
     save_research_progress,
     prepare_report_email,
 ]
+AGENT_TOOLS: list[BaseTool] = [
+    web_search,
+    search_academic_papers,
+    download_paper,
+    read_pdf,
+    compare_evidence_sources,
+    verify_citation_evidence,
+    evaluate_source_quality,
+    search_previous_sources,
+    search_document_memory,
+]
 tool_node = ToolNode(TOOLS, handle_tool_errors=False)
+groq_rate_limiter = InMemoryRateLimiter(
+    requests_per_second=0.05,
+    check_every_n_seconds=0.25,
+    max_bucket_size=1,
+)
 
 
 class ResearchEvaluation(BaseModel):
@@ -84,7 +101,9 @@ preprints from peer-reviewed work and facts from interpretation. Do not expose
 private chain-of-thought; give concise action summaries. You may stop tool use
 when the evidence gathering is complete. If an existing report path is provided,
 only prepare an external email when the user explicitly requested one; preparation
-does not send anything and requires human approval."""
+does not send anything and requires human approval. For research, prefer one
+focused web query and one academic query in parallel. Do not repeat a search
+without a concrete evidence gap; stop once a few relevant sources cover the plan."""
 
 
 def build_graph(model: Any | None = None, checkpointer: Any | None = None):
@@ -97,6 +116,8 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
             temperature=0,
             timeout=60,
             max_retries=2,
+            max_tokens=min(settings.max_tokens_per_call, 512),
+            rate_limiter=groq_rate_limiter,
         )
     if checkpointer is None:
         checkpointer = MemorySaver()
@@ -121,29 +142,29 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
 
     def agent_node(state: ResearchState) -> dict[str, Any]:
         _check_execution_budget(state)
-        available_tools = (
-            [
-                item
-                for item in TOOLS
-                if item.name not in DANGEROUS_TOOLS
-                or (
-                    state.get("report_generated")
-                    and state.get("approval_decision") != "approved"
-                )
-            ]
-        )
+        available_tools = list(AGENT_TOOLS)
+        if any(source.get("local_path") for source in state.get("sources", [])):
+            available_tools.append(index_pdf_document)
+        if (
+            state.get("report_generated")
+            and state.get("approval_decision") != "approved"
+        ):
+            available_tools.append(prepare_report_email)
         research_model = model.bind_tools(available_tools)
         context = (
             f"{SYSTEM_PROMPT}\nResearch objective: {state['objective']}\n"
             f"Research plan:\n{state.get('research_plan', '')}\n"
-            f"Sources already collected: {json.dumps(state.get('sources', []), ensure_ascii=False)[:18000]}\n"
+            f"Research status: {json.dumps(_agent_context(state), ensure_ascii=False)}\n"
             f"Research iteration: {state.get('iteration', 0)} of "
             f"{state.get('max_iterations', 4)}.\n"
         )
         if state.get("report_path"):
             context += f"Generated report path: {state['report_path']}\n"
         response = research_model.invoke(
-            [SystemMessage(content=context), *state.get("messages", [])]
+            [
+                SystemMessage(content=context),
+                HumanMessage(content=state["objective"]),
+            ]
         )
         return {
             "messages": [response],
@@ -179,7 +200,7 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
         history = []
         sources = []
         findings = []
-        source_limit = get_settings(require_llm=False).max_sources
+        source_limit = min(get_settings(require_llm=False).max_sources, 8)
         current_sources = state.get("sources", [])
         for result_message in new_messages:
             name, arguments = _tool_for_message(result_message, calls)
@@ -256,7 +277,9 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
                 "url": source.get("url"),
                 "date": source.get("publication_date") or source.get("published_date"),
                 "source_type": source.get("source_type"),
-                "abstract_or_excerpt": source.get("abstract") or source.get("content", ""),
+                "abstract_or_excerpt": str(
+                    source.get("abstract") or source.get("content", "")
+                )[:600],
             }
             for source in state.get("sources", [])
         ]
@@ -329,8 +352,10 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
                                     "date": item.get("publication_date")
                                     or item.get("published_date"),
                                     "type": item.get("source_type"),
-                                    "abstract_or_excerpt": item.get("abstract")
-                                    or item.get("content", ""),
+                                    "abstract_or_excerpt": (
+                                        item.get("abstract")
+                                        or item.get("content", "")
+                                    )[:600],
                                 }
                                 for index, item in enumerate(sources, start=1)
                             ],
@@ -484,12 +509,12 @@ def initial_state(project: dict[str, str], max_iterations: int = 4) -> ResearchS
         "findings": [],
         "tool_history": [],
         "iteration": 0,
-        "max_iterations": max_iterations,
+        "max_iterations": min(max_iterations, 2),
         "status": "created",
         "approval_decision": "not_required",
         "started_at": time.monotonic(),
-        "max_downloads": settings.max_downloads,
-        "max_tool_calls": settings.max_tool_calls,
+        "max_downloads": min(settings.max_downloads, 2),
+        "max_tool_calls": min(settings.max_tool_calls, 6),
         "max_execution_seconds": settings.max_execution_seconds,
     }
 
@@ -499,6 +524,10 @@ def _route_after_agent(state: ResearchState) -> str:
     if any(call.get("name") in DANGEROUS_TOOLS for call in calls):
         return "human_review"
     if calls:
+        if len(state.get("tool_history", [])) + len(calls) > state.get(
+            "max_tool_calls", 6
+        ):
+            return "evaluation"
         return "tools"
     if state.get("report_generated"):
         return "end"
@@ -507,8 +536,10 @@ def _route_after_agent(state: ResearchState) -> str:
 
 def _route_after_evaluation(state: ResearchState) -> Literal["more_research", "report"]:
     evaluation = state.get("evaluation", {})
-    if evaluation.get("sufficient") or state.get("iteration", 0) >= state.get(
-        "max_iterations", 4
+    if (
+        len(state.get("tool_history", [])) >= state.get("max_tool_calls", 6)
+        or evaluation.get("sufficient")
+        or state.get("iteration", 0) >= min(state.get("max_iterations", 2), 2)
     ):
         return "report"
     return "more_research"
@@ -541,6 +572,37 @@ def _message_text(value: Any) -> str:
             for item in value
         )
     return str(value)
+
+
+def _agent_context(state: ResearchState) -> dict[str, Any]:
+    sources = state.get("sources", [])
+    compact_sources = [
+        {
+            "title": source.get("title"),
+            "url": source.get("url"),
+            "source_type": source.get("source_type"),
+            "date": source.get("publication_date") or source.get("published_date"),
+            "evidence_excerpt": str(
+                source.get("abstract") or source.get("content") or ""
+            )[:300],
+        }
+        for source in sources[-5:]
+    ]
+    recent_tools = [
+        {
+            "tool": item.get("tool"),
+            "arguments": item.get("arguments"),
+            "result_summary": str(item.get("result", ""))[:220],
+        }
+        for item in state.get("tool_history", [])[-3:]
+    ]
+    return {
+        "sources": compact_sources,
+        "recent_tool_activity": recent_tools,
+        "evidence_gaps": state.get("evaluation", {}).get("missing_questions", []),
+        "report_path": state.get("report_path"),
+        "approval_decision": state.get("approval_decision"),
+    }
 
 
 def _references(sources: list[dict[str, Any]]) -> str:
