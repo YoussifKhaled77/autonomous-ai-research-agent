@@ -1,4 +1,5 @@
 import json
+import sqlite3
 from pathlib import Path
 
 import pytest
@@ -26,6 +27,103 @@ def test_project_sources_are_persistent_and_deduplicated(tmp_path, monkeypatch):
     assert first_id == second_id
     assert len(saved["sources"]) == 1
     assert json.loads(saved["sources"][0]["metadata_json"])["title"] == "Updated paper title"
+
+
+def test_retrieved_excerpt_is_migrated_out_of_findings_as_unverified_evidence(
+    tmp_path, monkeypatch
+):
+    database_path = tmp_path / "memory.sqlite3"
+    monkeypatch.setattr(database, "DATABASE_PATH", database_path)
+    connection = sqlite3.connect(database_path)
+    connection.executescript(
+        """
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY, title TEXT NOT NULL, objective TEXT NOT NULL,
+            status TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+        );
+        CREATE TABLE sources (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, title TEXT NOT NULL,
+            url TEXT NOT NULL, source_type TEXT NOT NULL, metadata_json TEXT NOT NULL,
+            created_at TEXT NOT NULL, UNIQUE(project_id, url)
+        );
+        CREATE TABLE findings (
+            id TEXT PRIMARY KEY, project_id TEXT NOT NULL, source_id TEXT,
+            finding TEXT NOT NULL, page_number INTEGER, passage TEXT,
+            created_at TEXT NOT NULL, UNIQUE(project_id, source_id, finding)
+        );
+        """
+    )
+    connection.execute(
+        "INSERT INTO projects VALUES (?, ?, ?, ?, ?, ?)",
+        ("legacy-project", "RAG", "Review retrieved evidence", "completed", "now", "now"),
+    )
+    connection.execute(
+        "INSERT INTO sources VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            "legacy-source",
+            "legacy-project",
+            "Paper",
+            "https://example.org/paper",
+            "web",
+            "{}",
+            "now",
+        ),
+    )
+    connection.execute(
+        "INSERT INTO findings VALUES (?, ?, ?, ?, NULL, ?, ?)",
+        (
+            "legacy-finding",
+            "legacy-project",
+            "legacy-source",
+            "Source-reported excerpt: A retrieved passage.",
+            "A retrieved passage.",
+            "now",
+        ),
+    )
+    connection.commit()
+    connection.close()
+
+    saved = database.get_project("legacy-project")
+
+    assert saved["findings"] == []
+    assert len(saved["evidence"]) == 1
+    assert saved["evidence"][0]["content"] == "A retrieved passage."
+    assert saved["evidence"][0]["source_url"] == "https://example.org/paper"
+    assert saved["evidence"][0]["verification_status"] == "unverified"
+    assert saved["evidence"][0]["semantic_support_verified"] == 0
+
+
+def test_verbatim_match_evidence_does_not_claim_semantic_support(tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "memory.sqlite3")
+    project = database.create_project("Citation", "Check a quoted passage")
+    source_id = database.save_source(
+        project["id"],
+        {"title": "Paper", "url": "https://example.org/paper", "source_type": "web"},
+    )
+
+    database.save_evidence(
+        project["id"],
+        "The exact quoted passage.",
+        source_id,
+        evidence_type="citation_passage",
+        verification_status="verbatim_match",
+    )
+    saved = database.get_project(project["id"])["evidence"][0]
+
+    assert saved["verification_status"] == "verbatim_match"
+    assert saved["source_url"] == "https://example.org/paper"
+    assert saved["semantic_support_verified"] == 0
+
+
+def test_candidate_findings_are_saved_as_unverified(tmp_path, monkeypatch):
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "memory.sqlite3")
+    project = database.create_project("RAG", "Review a candidate finding")
+
+    database.save_finding(project["id"], "Candidate statement", passage="Quoted text.")
+    saved = database.get_project(project["id"])
+
+    assert saved["findings"][0]["verification_status"] == "unverified"
+    assert saved["evidence"] == []
 
 
 def test_pdf_paths_must_remain_inside_managed_documents(tmp_path, monkeypatch):

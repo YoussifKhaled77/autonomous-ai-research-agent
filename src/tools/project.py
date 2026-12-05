@@ -50,14 +50,16 @@ def search_previous_sources(query: str, limit: int = 10) -> str:
 def save_research_progress(
     project_id: str, sources_json: str, findings_json: str, status: str
 ) -> str:
-    """Persist collected sources, evidence-backed findings, and project status.
+    """Persist collected sources, unverified candidate findings, and project status.
 
     Use to save substantive progress to an existing project. `sources_json` is a
     JSON list of source records with original URLs; `findings_json` is a JSON
     list whose entries include a finding and optional source URL, page number,
-    and passage. `status` is `in_progress`, `completed`, or `needs_review`.
-    Returns counts saved. Sources are deduplicated by project and URL. Findings
-    must retain provenance; malformed records and unknown projects raise errors.
+    and passage. Findings are labeled unverified unless separately reviewed;
+    retrieved excerpts are stored as evidence records, not findings. `status`
+    is `in_progress`, `completed`, or `needs_review`. Returns counts saved.
+    Sources are deduplicated by project and URL. Findings must retain provenance;
+    malformed records and unknown projects raise errors.
     """
     if status not in {"in_progress", "completed", "needs_review"}:
         raise ValueError("status must be in_progress, completed, or needs_review.")

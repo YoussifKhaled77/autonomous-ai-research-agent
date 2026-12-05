@@ -366,6 +366,8 @@ def _library() -> None:
     stats[0].metric("Status", _status_label(project["status"]))
     stats[1].metric("Sources", len(project["sources"]))
     stats[2].metric("Saved reports", len(project["reports"]))
+    if project["status"] == "needs_review":
+        _restore_pending_approval(project["id"])
     st.markdown("### Sources")
     if not project["sources"]:
         st.caption("No sources saved.")
@@ -377,10 +379,35 @@ def _library() -> None:
             excerpt = metadata.get("abstract") or metadata.get("content")
             if excerpt:
                 st.write(str(excerpt)[:1800])
+    st.markdown("### Retrieved evidence")
+    if project["evidence"]:
+        for item in project["evidence"]:
+            status = item["verification_status"]
+            status_label = {
+                "unverified": "Retrieved only — unverified",
+                "verbatim_match": (
+                    "Exact passage found — semantic support not verified"
+                ),
+                "not_found": "Passage not found verbatim",
+            }.get(status, status)
+            st.caption(
+                f"{item['evidence_type'].replace('_', ' ').title()} · {status_label}"
+            )
+            st.write(item["content"][:1200])
+            if item.get("source_url"):
+                st.caption(item["source_url"])
+    else:
+        st.caption("No retrieved evidence excerpts saved.")
     st.markdown("### Findings")
     if project["findings"]:
         for finding in project["findings"]:
             st.markdown(f"- {finding['finding']}")
+            st.caption(
+                "Status: "
+                + str(finding.get("verification_status", "unverified")).replace(
+                    "_", " "
+                )
+            )
     else:
         st.caption("No findings saved.")
     st.markdown("### Reports")
@@ -404,6 +431,34 @@ def _library() -> None:
                     mime="application/pdf",
                     key=f"report-pdf-{report['id']}",
                 )
+
+
+def _restore_pending_approval(project_id: str) -> None:
+    pending = st.session_state.pending_approval
+    if pending and pending["project_id"] == project_id:
+        _approval_panel()
+        return
+    try:
+        application = build_graph()
+        config = {
+            "configurable": {"thread_id": project_id},
+            "recursion_limit": 120,
+        }
+        snapshot = application.get_state(config)
+    except EVALUATION_ERRORS as exc:
+        st.error(f"Could not load the saved approval: {_safe_error_message(exc)}")
+        return
+    if "human_review" not in snapshot.next:
+        st.warning("Project status requires review, but no approval checkpoint was found.")
+        return
+    interrupt = snapshot.tasks[0].interrupts[0].value
+    st.session_state.pending_approval = {
+        "application": application,
+        "config": config,
+        "project_id": project_id,
+        "payload": interrupt,
+    }
+    _approval_panel()
 
 
 def _safe_report_path(path: str) -> Path | None:

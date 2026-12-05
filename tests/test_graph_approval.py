@@ -1,7 +1,10 @@
+import sqlite3
+
 import pytest
 
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from src.agent.graph import build_graph, initial_state
@@ -55,6 +58,38 @@ def test_initial_state_applies_safe_per_run_ceilings(monkeypatch):
     assert state["max_iterations"] == 2
     assert state["max_downloads"] == 2
     assert state["max_tool_calls"] == 6
+
+
+def test_default_graph_uses_persistent_sqlite_checkpointer(tmp_path, monkeypatch):
+    settings = type(
+        "Settings",
+        (),
+        {
+            "max_sources": 8,
+            "max_downloads": 2,
+            "max_tool_calls": 6,
+            "max_execution_seconds": 600,
+        },
+    )()
+    monkeypatch.setattr(graph_module, "get_settings", lambda **_: settings)
+    monkeypatch.setattr(
+        graph_module, "CHECKPOINT_DATABASE_PATH", tmp_path / "checkpoints.sqlite3"
+    )
+    previous_checkpointer = graph_module._persistent_checkpointer
+    monkeypatch.setattr(graph_module, "_persistent_checkpointer", None)
+
+    try:
+        application = build_graph(model=object())
+
+        assert application is not None
+        assert isinstance(graph_module._persistent_checkpointer, SqliteSaver)
+        assert (tmp_path / "checkpoints.sqlite3").is_file()
+    finally:
+        if graph_module._persistent_checkpointer is not None:
+            graph_module._persistent_checkpointer.conn.close()
+        monkeypatch.setattr(
+            graph_module, "_persistent_checkpointer", previous_checkpointer
+        )
 
 
 class ApprovalRequestModel:
@@ -184,3 +219,63 @@ def test_external_email_is_delivered_only_after_explicit_approval(
     assert result["approval_decision"] == "approved"
     assert result["status"] == "completed"
     assert delivered == [("reader@example.org", str(report_path))]
+
+
+def test_sqlite_checkpoint_can_resume_approval_after_reopening_database(
+    tmp_path, monkeypatch
+):
+    import src.agent.graph as graph_module
+
+    monkeypatch.setattr(database, "DATABASE_PATH", tmp_path / "memory.sqlite3")
+    settings = type(
+        "Settings",
+        (),
+        {
+            "max_sources": 12,
+            "max_downloads": 3,
+            "max_tool_calls": 24,
+            "max_execution_seconds": 600,
+        },
+    )()
+    monkeypatch.setattr(graph_module, "get_settings", lambda **_: settings)
+
+    project = database.create_project("Persistent approval", "Research and email a report")
+    report_dir = tmp_path / "reports" / project["id"]
+    report_dir.mkdir(parents=True)
+    report_path = report_dir / "report.pdf"
+    report_path.write_bytes(b"%PDF-1.4")
+    state = initial_state(project)
+    state["report_generated"] = True
+    state["report_path"] = str(report_path)
+    state["messages"] = [
+        HumanMessage(content="Research and email the report."),
+        HumanMessage(content="The report is generated."),
+    ]
+    config = {"configurable": {"thread_id": project["id"]}}
+    checkpoint_path = tmp_path / "checkpoints.sqlite3"
+
+    first_connection = sqlite3.connect(checkpoint_path, check_same_thread=False)
+    first_checkpointer = SqliteSaver(first_connection)
+    first_checkpointer.setup()
+    first_model = ApprovalRequestModel()
+    first_model.report_path = str(report_path)
+    first_app = build_graph(model=first_model, checkpointer=first_checkpointer)
+    first_app.invoke(state, config=config)
+    assert first_app.get_state(config).next == ("human_review",)
+    assert database.get_project(project["id"])["status"] == "needs_review"
+    first_connection.close()
+
+    second_connection = sqlite3.connect(checkpoint_path, check_same_thread=False)
+    second_checkpointer = SqliteSaver(second_connection)
+    second_checkpointer.setup()
+    second_model = ApprovalRequestModel()
+    second_model.report_path = str(report_path)
+    second_app = build_graph(model=second_model, checkpointer=second_checkpointer)
+    restored = second_app.get_state(config)
+
+    assert restored.next == ("human_review",)
+    result = second_app.invoke(Command(resume={"decision": "reject"}), config=config)
+
+    assert result["approval_decision"] == "rejected"
+    assert database.get_project(project["id"])["status"] == "completed"
+    second_connection.close()

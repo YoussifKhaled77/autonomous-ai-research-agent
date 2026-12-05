@@ -28,6 +28,7 @@ class ResearchState(TypedDict, total=False):
     research_plan: str
     sources: Annotated[list[dict[str, Any]], merge_by_url]
     findings: Annotated[list[dict[str, Any]], operator.add]
+    evidence: Annotated[list[dict[str, Any]], operator.add]
     tool_history: Annotated[list[dict[str, Any]], operator.add]
     iteration: int
     max_iterations: int

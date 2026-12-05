@@ -1,4 +1,4 @@
-"""SQLite persistence for projects, sources, findings, and report history."""
+"""SQLite persistence for projects, sources, findings, evidence, and reports."""
 
 import json
 import sqlite3
@@ -12,6 +12,9 @@ from typing import Any
 from src.config import ROOT_DIR
 
 DATABASE_PATH = ROOT_DIR / "research_memory.sqlite3"
+LEGACY_EXCERPT_PREFIX = "Source-reported excerpt: "
+EVIDENCE_TYPES = {"retrieved_excerpt", "citation_passage", "pdf_page_text"}
+EVIDENCE_STATUSES = {"unverified", "verbatim_match", "not_found"}
 
 
 @contextmanager
@@ -50,8 +53,28 @@ def connect(database_path: Path | None = None) -> Iterator[sqlite3.Connection]:
                 finding TEXT NOT NULL,
                 page_number INTEGER,
                 passage TEXT,
+                verification_status TEXT NOT NULL DEFAULT 'unverified',
                 created_at TEXT NOT NULL,
                 UNIQUE(project_id, source_id, finding)
+            );
+            CREATE TABLE IF NOT EXISTS evidence (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                source_id TEXT REFERENCES sources(id) ON DELETE SET NULL,
+                source_url TEXT,
+                evidence_type TEXT NOT NULL,
+                content TEXT NOT NULL,
+                page_number INTEGER,
+                verification_status TEXT NOT NULL DEFAULT 'unverified',
+                semantic_support_verified INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                CHECK (evidence_type IN (
+                    'retrieved_excerpt', 'citation_passage', 'pdf_page_text'
+                )),
+                CHECK (verification_status IN (
+                    'unverified', 'verbatim_match', 'not_found'
+                )),
+                CHECK (semantic_support_verified IN (0, 1))
             );
             CREATE TABLE IF NOT EXISTS reports (
                 id TEXT PRIMARY KEY,
@@ -63,6 +86,29 @@ def connect(database_path: Path | None = None) -> Iterator[sqlite3.Connection]:
             );
             """
         )
+        finding_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(findings)").fetchall()
+        }
+        if "verification_status" not in finding_columns:
+            connection.execute(
+                "ALTER TABLE findings ADD COLUMN verification_status "
+                "TEXT NOT NULL DEFAULT 'unverified'"
+            )
+        evidence_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(evidence)").fetchall()
+        }
+        if "source_url" not in evidence_columns:
+            connection.execute("ALTER TABLE evidence ADD COLUMN source_url TEXT")
+        connection.execute(
+            """UPDATE evidence SET source_url = (
+                   SELECT sources.url FROM sources
+                   WHERE sources.id = evidence.source_id
+               )
+               WHERE source_url IS NULL AND source_id IS NOT NULL"""
+        )
+        _migrate_legacy_excerpts(connection)
         with connection:
             yield connection
     finally:
@@ -126,6 +172,22 @@ def get_project(project_id: str) -> dict[str, Any] | None:
                 (project_id,),
             ).fetchall()
         ]
+        project["evidence"] = [
+            dict(item)
+            for item in connection.execute(
+                """SELECT evidence.id, evidence.project_id, evidence.source_id,
+                          COALESCE(evidence.source_url, sources.url) AS source_url,
+                          evidence.evidence_type, evidence.content,
+                          evidence.page_number, evidence.verification_status,
+                          evidence.semantic_support_verified, evidence.created_at,
+                          sources.title AS source_title
+                   FROM evidence
+                   LEFT JOIN sources ON sources.id = evidence.source_id
+                   WHERE evidence.project_id = ?
+                   ORDER BY evidence.created_at""",
+                (project_id,),
+            ).fetchall()
+        ]
         project["reports"] = [
             dict(item)
             for item in connection.execute(
@@ -181,15 +243,16 @@ def save_finding(
     page_number: int | None = None,
     passage: str | None = None,
 ) -> str:
-    """Persist a finding with its optional source and page-level evidence."""
+    """Persist a candidate finding as unverified with source provenance."""
     if not finding.strip():
         raise ValueError("Finding cannot be empty.")
     finding_id = str(uuid.uuid4())
     with connect() as connection:
         connection.execute(
             """INSERT OR IGNORE INTO findings
-               (id, project_id, source_id, finding, page_number, passage, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+               (id, project_id, source_id, finding, page_number, passage,
+                verification_status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'unverified', ?)""",
             (
                 finding_id,
                 project_id,
@@ -205,6 +268,72 @@ def save_finding(
             (_now(), project_id),
         )
     return finding_id
+
+
+def get_source_id(project_id: str, source_url: str) -> str | None:
+    """Find a saved source identifier by project and original URL."""
+    with connect() as connection:
+        row = connection.execute(
+            "SELECT id FROM sources WHERE project_id = ? AND url = ?",
+            (project_id, source_url.strip()),
+        ).fetchone()
+    return str(row["id"]) if row else None
+
+
+def save_evidence(
+    project_id: str,
+    content: str,
+    source_id: str | None,
+    evidence_type: str,
+    verification_status: str = "unverified",
+    page_number: int | None = None,
+    source_url: str | None = None,
+) -> str:
+    """Persist retrieved evidence separately from research findings."""
+    if not content.strip():
+        raise ValueError("Evidence content cannot be empty.")
+    if evidence_type not in EVIDENCE_TYPES:
+        raise ValueError(f"evidence_type must be one of {sorted(EVIDENCE_TYPES)}.")
+    if verification_status not in EVIDENCE_STATUSES:
+        raise ValueError(
+            f"verification_status must be one of {sorted(EVIDENCE_STATUSES)}."
+        )
+    normalized_content = content.strip()
+    with connect() as connection:
+        if source_url is None and source_id:
+            source = connection.execute(
+                "SELECT url FROM sources WHERE id = ?", (source_id,)
+            ).fetchone()
+            source_url = str(source["url"]) if source else None
+        if source_url is not None:
+            source_url = source_url.strip()
+        identity = (
+            f"{project_id}:{source_id}:{source_url}:{evidence_type}:{page_number}:"
+            f"{verification_status}:{normalized_content}"
+        )
+        evidence_id = str(uuid.uuid5(uuid.NAMESPACE_URL, identity))
+        connection.execute(
+            """INSERT OR IGNORE INTO evidence
+               (id, project_id, source_id, source_url, evidence_type, content, page_number,
+                verification_status, semantic_support_verified, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)""",
+            (
+                evidence_id,
+                project_id,
+                source_id,
+                source_url,
+                evidence_type,
+                normalized_content,
+                page_number,
+                verification_status,
+                _now(),
+            ),
+        )
+        connection.execute(
+            "UPDATE projects SET updated_at = ? WHERE id = ?",
+            (_now(), project_id),
+        )
+    return evidence_id
 
 
 def save_report(project_id: str, path: str) -> int:
@@ -245,3 +374,34 @@ def update_project_status(project_id: str, status: str) -> None:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _migrate_legacy_excerpts(connection: sqlite3.Connection) -> None:
+    """Move retrieved snippets out of findings while preserving unverified status."""
+    rows = connection.execute(
+        """SELECT findings.*, sources.url AS source_url
+           FROM findings LEFT JOIN sources ON sources.id = findings.source_id
+           WHERE findings.finding LIKE ?""",
+        (f"{LEGACY_EXCERPT_PREFIX}%",),
+    ).fetchall()
+    for row in rows:
+        content = row["finding"][len(LEGACY_EXCERPT_PREFIX) :].strip()
+        evidence_id = str(
+            uuid.uuid5(uuid.NAMESPACE_URL, f"legacy:{row['id']}:{content}")
+        )
+        connection.execute(
+            """INSERT OR IGNORE INTO evidence
+               (id, project_id, source_id, source_url, evidence_type, content, page_number,
+                verification_status, semantic_support_verified, created_at)
+               VALUES (?, ?, ?, ?, 'retrieved_excerpt', ?, ?, 'unverified', 0, ?)""",
+            (
+                evidence_id,
+                row["project_id"],
+                row["source_id"],
+                row["source_url"],
+                content,
+                row["page_number"],
+                row["created_at"],
+            ),
+        )
+        connection.execute("DELETE FROM findings WHERE id = ?", (row["id"],))

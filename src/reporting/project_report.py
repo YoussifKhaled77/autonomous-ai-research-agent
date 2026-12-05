@@ -231,9 +231,11 @@ def generate_project_overview(output_path: Path | None = None) -> Path:
         Paragraph("Persistent memory", styles["Heading2"]),
         Paragraph(
             "SQLite stores projects, sources, findings, and report history across "
-            "restarts. ChromaDB stores local document chunks and page/source metadata "
-            "using local embeddings. MemorySaver checkpoints graph state for "
-            "pause/resume within a process; it is not durable across restarts.",
+            "restarts. Retrieved excerpts remain separately labeled as unverified "
+            "evidence; exact passage matches do not establish semantic support. "
+            "ChromaDB stores local document chunks and page/source metadata using "
+            "local embeddings. SQLite-backed LangGraph checkpoints preserve workflow "
+            "state, including approval interrupts, across restarts.",
             styles["ProjectBody"],
         ),
         Paragraph("Evaluation", styles["Heading2"]),

@@ -7,6 +7,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+CHECKPOINT_DATABASE_PATH = ROOT_DIR / "research_checkpoints.sqlite3"
 load_dotenv(ROOT_DIR / ".env")
 
 

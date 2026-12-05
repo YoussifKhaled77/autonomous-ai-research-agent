@@ -1,21 +1,23 @@
 """Bounded LangGraph research workflow with explicit external-action approval."""
 
 import json
+import sqlite3
 import time
+from threading import RLock
 from typing import Any, Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage, ToolMessage
 from langchain_core.rate_limiters import InMemoryRateLimiter
 from langchain_core.tools import BaseTool
 from langchain_groq import ChatGroq
-from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from src.agent.state import ResearchState
-from src.config import get_settings
+from src.config import CHECKPOINT_DATABASE_PATH, get_settings
 from src.memory import database
 from src.tools.analysis import (
     compare_evidence_sources,
@@ -75,6 +77,8 @@ groq_rate_limiter = InMemoryRateLimiter(
     check_every_n_seconds=0.25,
     max_bucket_size=1,
 )
+_persistent_checkpointer: SqliteSaver | None = None
+_checkpointer_lock = RLock()
 
 
 class ResearchEvaluation(BaseModel):
@@ -120,7 +124,7 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
             rate_limiter=groq_rate_limiter,
         )
     if checkpointer is None:
-        checkpointer = MemorySaver()
+        checkpointer = _get_persistent_checkpointer()
     limits = get_settings(require_llm=False)
 
     def planning_node(state: ResearchState) -> dict[str, Any]:
@@ -199,7 +203,8 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
         new_messages = outcome.get("messages", [])
         history = []
         sources = []
-        findings = []
+        evidence = []
+        passages_to_verify = []
         source_limit = min(get_settings(require_llm=False).max_sources, 8)
         current_sources = state.get("sources", [])
         for result_message in new_messages:
@@ -217,6 +222,18 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
                     for item in result_items:
                         if isinstance(item, dict) and item.get("url"):
                             sources.append(item)
+            elif name == "verify_citation_evidence":
+                try:
+                    verification = json.loads(content)
+                except json.JSONDecodeError:
+                    verification = {}
+                if verification.get("passage"):
+                    passages_to_verify.append(
+                        {
+                            **verification,
+                            "source_url": arguments.get("source_url", ""),
+                        }
+                    )
             elif name == "download_paper":
                 try:
                     download = json.loads(content)
@@ -245,27 +262,59 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
             excerpt = str(source.get("abstract") or source.get("content") or "").strip()
             if excerpt:
                 passage = excerpt[:2000]
-                finding = f"Source-reported excerpt: {passage}"
-                database.save_finding(
+                evidence_id = database.save_evidence(
                     state["project_id"],
-                    finding,
-                    source_id=source_id,
-                    passage=passage,
+                    passage,
+                    source_id,
+                    evidence_type="retrieved_excerpt",
+                    verification_status="unverified",
+                    source_url=source["url"],
                 )
-                findings.append(
+                evidence.append(
                     {
-                        "finding": finding,
+                        "id": evidence_id,
                         "source_id": source_id,
                         "source_url": source["url"],
-                        "page_number": None,
-                        "verified": False,
+                        "evidence_type": "retrieved_excerpt",
+                        "content": passage,
+                        "verification_status": "unverified",
+                        "semantic_support_verified": False,
                     }
                 )
+
+        for item in passages_to_verify:
+            source_url = str(item["source_url"])
+            source_id = database.get_source_id(state["project_id"], source_url)
+            status = (
+                "verbatim_match"
+                if item.get("passage_found_verbatim")
+                else "not_found"
+            )
+            evidence_id = database.save_evidence(
+                state["project_id"],
+                str(item["passage"]),
+                source_id,
+                evidence_type="citation_passage",
+                verification_status=status,
+                page_number=item.get("page_number"),
+                source_url=source_url,
+            )
+            evidence.append(
+                {
+                    "id": evidence_id,
+                    "source_id": source_id,
+                    "source_url": source_url,
+                    "evidence_type": "citation_passage",
+                    "content": item["passage"],
+                    "verification_status": status,
+                    "semantic_support_verified": False,
+                }
+            )
         return {
             "messages": new_messages,
             "tool_history": history,
             "sources": bounded_sources,
-            "findings": findings,
+            "evidence": evidence,
             "status": "researching",
         }
 
@@ -422,6 +471,7 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
             ),
             "options": ["approve", "reject", "modify"],
         }
+        database.update_project_status(state["project_id"], "needs_review")
         decision = interrupt(payload)
         if not isinstance(decision, dict):
             raise ValueError("Approval response must be an object.")
@@ -429,6 +479,7 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
         if choice not in {"approve", "reject", "modify"}:
             raise ValueError("Approval decision must be approve, reject, or modify.")
         if choice == "reject":
+            database.update_project_status(state["project_id"], "completed")
             content = "Rejected by the user; no external action was performed."
             return {
                 "approval_decision": "rejected",
@@ -450,6 +501,7 @@ def build_graph(model: Any | None = None, checkpointer: Any | None = None):
             recipient=str(arguments.get("recipient", "")),
             report_path=state["report_path"],
         )
+        database.update_project_status(state["project_id"], "completed")
         return {
             "approval_decision": "approved",
             "pending_action": arguments,
@@ -507,6 +559,7 @@ def initial_state(project: dict[str, str], max_iterations: int = 4) -> ResearchS
         "messages": [HumanMessage(content=project["objective"])],
         "sources": [],
         "findings": [],
+        "evidence": [],
         "tool_history": [],
         "iteration": 0,
         "max_iterations": min(max_iterations, 2),
@@ -517,6 +570,24 @@ def initial_state(project: dict[str, str], max_iterations: int = 4) -> ResearchS
         "max_tool_calls": min(settings.max_tool_calls, 6),
         "max_execution_seconds": settings.max_execution_seconds,
     }
+
+
+def _get_persistent_checkpointer() -> SqliteSaver:
+    global _persistent_checkpointer
+    with _checkpointer_lock:
+        if _persistent_checkpointer is None:
+            CHECKPOINT_DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            connection = sqlite3.connect(
+                CHECKPOINT_DATABASE_PATH,
+                timeout=30,
+                check_same_thread=False,
+            )
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA busy_timeout=30000")
+            checkpointer = SqliteSaver(connection)
+            checkpointer.setup()
+            _persistent_checkpointer = checkpointer
+    return _persistent_checkpointer
 
 
 def _route_after_agent(state: ResearchState) -> str:

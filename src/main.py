@@ -1,6 +1,7 @@
 """Terminal interface for starting and resuming research projects."""
 
 import json
+import uuid
 from typing import Any
 
 from langgraph.types import Command
@@ -64,28 +65,48 @@ def resume_project() -> None:
         console.print(f"[red]{exc}[/red]")
         return
 
+    if project["status"] == "needs_review":
+        run_project(
+            project,
+            state={},
+            thread_id=project["id"],
+            resume_pending=True,
+        )
+        return
+
     state = initial_state(project, settings.max_iterations)
     state["sources"] = [
         json.loads(source["metadata_json"]) for source in project["sources"]
     ]
     state["findings"] = project["findings"]
+    state["evidence"] = project["evidence"]
     console.print(
-        "Restored saved sources and findings. This starts a new graph run; "
-        "in-memory checkpoints do not survive application restarts."
+        "Restored saved sources, findings, and evidence. This starts a new graph run."
     )
-    run_project(project, state)
+    run_project(project, state, thread_id=f"{project['id']}:resume:{uuid.uuid4()}")
 
 
-def run_project(project: dict, state: dict) -> None:
+def run_project(
+    project: dict,
+    state: dict,
+    thread_id: str | None = None,
+    resume_pending: bool = False,
+) -> None:
     """Run a checkpointed graph and pause for explicit external-action approval."""
     application = build_graph()
     config = {
-        "configurable": {"thread_id": project["id"]},
+        "configurable": {"thread_id": thread_id or project["id"]},
         "recursion_limit": 120,
     }
     console.print(f"\n[bold]Research objective:[/bold] {project['objective']}")
-    result = application.invoke(state, config=config)
+    if resume_pending:
+        result = application.get_state(config).values or {}
+    else:
+        result = application.invoke(state, config=config)
     snapshot = application.get_state(config)
+    if resume_pending and "human_review" not in snapshot.next:
+        console.print("[red]No saved human-approval checkpoint was found.[/red]")
+        return
 
     if "human_review" in snapshot.next:
         interrupt_value = snapshot.tasks[0].interrupts[0].value

@@ -33,9 +33,11 @@ Ordinary research does not pause. If the user asks for an email, the model can p
 - Local `sentence-transformers/all-MiniLM-L6-v2` embeddings and persistent ChromaDB
 - SQLite project/source/finding/report history
 - ReportLab PDF reports and Rich CLI
-- LangGraph `MemorySaver` checkpoints for per-process pause/resume
+- LangGraph `SqliteSaver` checkpoints for durable graph state and interrupt recovery
 
-SQLite application records persist across restarts. `MemorySaver` graph checkpoints are in-memory and do not; the CLI's resume option restores saved project evidence into a fresh graph run. A durable SQLite graph checkpointer is not currently configured.
+SQLite stores project records, findings, retrieved evidence, and LangGraph checkpoints across restarts. Pending email approvals can be recovered from the project library. The CLI's resume option restores saved project evidence into a fresh graph thread, while checkpoints for interrupted runs remain available in `research_checkpoints.sqlite3`.
+
+Retrieved excerpts are stored as **unverified evidence**, not as research findings. Exact quotation matching is recorded separately as a `verbatim_match`; it does not mean the passage semantically supports a claim. Saved findings also default to unverified unless independently reviewed.
 
 ## Setup (Windows PowerShell)
 
@@ -71,7 +73,7 @@ python -m pip install -r requirements.txt
 python -m streamlit run streamlit_app.py
 ```
 
-The interface provides a research workspace, source and report downloads, project history, and an explicit approval panel for email delivery. Keep API keys in the ignored local `.env` file. An approval checkpoint is held in Streamlit's current session; like the CLI graph, it does not survive a server restart.
+The interface provides a research workspace, source and report downloads, project history, and an explicit approval panel for email delivery. Keep API keys in the ignored local `.env` file. SQLite-backed approval checkpoints can be recovered from the project library after restarting Streamlit.
 
 To index a PDF for semantic retrieval, use the agent's `index_pdf_document` tool after downloading it. The first call may download the embedding model from Hugging Face. Indexed text and source/page metadata remain local in `chroma_db/`.
 
@@ -84,6 +86,8 @@ python -m src.evaluation.evaluator
 ```
 
 The evaluator runs the five assignment scenarios and writes actual tool arguments/results, source counts, approval outcome, errors (including nested connection causes), failed graph nodes, and timing to `evaluation_results.jsonl`. If Groq or Tavily credentials are not configured, each scenario is recorded as **blocked** instead of being reported as a successful research run. Email evaluation rejects the request after the approval interrupt, so no external message is sent.
+
+To run the live scenarios yourself, activate the project environment, ensure `GROQ_API_KEY`, `GROQ_MODEL`, and `TAVILY_API_KEY` are set in `.env`, then run `python -m src.evaluation.evaluator`. This makes live Groq and Tavily API requests and overwrites `evaluation_results.jsonl`; it may use your API quota. Do not start a second evaluator while one is already running.
 
 ## Security notes
 
