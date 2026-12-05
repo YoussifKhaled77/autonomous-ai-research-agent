@@ -89,6 +89,8 @@ The evaluator runs the five assignment scenarios and writes actual tool argument
 
 To run the live scenarios yourself, activate the project environment, ensure `GROQ_API_KEY`, `GROQ_MODEL`, and `TAVILY_API_KEY` are set in `.env`, then run `python -m src.evaluation.evaluator`. This makes live Groq and Tavily API requests and overwrites `evaluation_results.jsonl`; it may use your API quota. Do not start a second evaluator while one is already running.
 
+Latest live evaluation: **5/5 scenarios passed** — `basic-rag` (8 sources), `compare-rag` (6), `agent-limitations` (3), `unsupported-superiority` (3), and `email-approval` (6).
+
 ## Security notes
 
 - No arbitrary Python or shell execution tool is exposed.
