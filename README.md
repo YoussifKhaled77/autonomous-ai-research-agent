@@ -51,7 +51,7 @@ Edit `.env` locally. Set `GROQ_API_KEY`, a model currently enabled for your Groq
 
 Optional email configuration (only needed to deliver an approved report): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM`. These values remain in `.env`, not SQLite or vector metadata.
 
-Research budgets can be adjusted with `MAX_RESEARCH_ITERATIONS`, `MAX_RESEARCH_SOURCES`, `MAX_RESEARCH_DOWNLOADS`, `MAX_RESEARCH_TOOL_CALLS`, and `MAX_RESEARCH_SECONDS`. Defaults are conservative and values must be positive integers.
+Research budgets can be adjusted with `MAX_RESEARCH_ITERATIONS`, `MAX_RESEARCH_SOURCES`, `MAX_RESEARCH_DOWNLOADS`, `MAX_RESEARCH_TOOL_CALLS`, `MAX_RESEARCH_SECONDS`, and `MAX_GROQ_TOKENS_PER_CALL`. Per-run hard ceilings are two additional research cycles, eight sources, two PDF downloads, six tool calls, and 512 tokens per Groq response; these also help fit lower Groq TPM tiers. The Groq client spaces model calls to reduce short-window rate-limit bursts. At the tool-call ceiling, the agent evaluates and reports the evidence already collected instead of failing the run.
 
 ## Run
 
@@ -61,6 +61,17 @@ python main.py
 ```
 
 Use the menu to start research, resume a saved project, view history, or exit. A resume restores stored sources and findings, then starts a new graph thread. Research outputs are saved under `reports/<project-id>/`; downloaded PDFs are confined to `documents/<project-id>/papers/`.
+
+## Streamlit research interface
+
+Install the pinned dependencies, then start the web app:
+
+```powershell
+python -m pip install -r requirements.txt
+python -m streamlit run streamlit_app.py
+```
+
+The interface provides a research workspace, source and report downloads, project history, and an explicit approval panel for email delivery. Keep API keys in the ignored local `.env` file. An approval checkpoint is held in Streamlit's current session; like the CLI graph, it does not survive a server restart.
 
 To index a PDF for semantic retrieval, use the agent's `index_pdf_document` tool after downloading it. The first call may download the embedding model from Hugging Face. Indexed text and source/page metadata remain local in `chroma_db/`.
 
@@ -72,7 +83,7 @@ python -m pytest -q
 python -m src.evaluation.evaluator
 ```
 
-The evaluator runs the five assignment scenarios and writes actual tool arguments/results, source counts, approval outcome, errors, and timing to `evaluation_results.jsonl`. If Groq or Tavily credentials are not configured, each scenario is recorded as **blocked** instead of being reported as a successful research run. Email evaluation rejects the request after the approval interrupt, so no external message is sent.
+The evaluator runs the five assignment scenarios and writes actual tool arguments/results, source counts, approval outcome, errors (including nested connection causes), failed graph nodes, and timing to `evaluation_results.jsonl`. If Groq or Tavily credentials are not configured, each scenario is recorded as **blocked** instead of being reported as a successful research run. Email evaluation rejects the request after the approval interrupt, so no external message is sent.
 
 ## Security notes
 
