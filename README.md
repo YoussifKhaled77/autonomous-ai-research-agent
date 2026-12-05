@@ -1,8 +1,18 @@
 # Autonomous AI Research Agent
 
-A terminal-based research assistant that plans investigations, selects research tools, searches the web and arXiv, reads public PDFs, checks source passages, compares evidence, and creates cited Markdown/PDF reports. LangGraph manages the research loop, checkpoints, and a real approval interrupt before external email delivery.
+An evidence-aware research assistant that plans investigations, searches the web and arXiv, analyzes public PDFs, and produces cited Markdown and PDF reports. Built with LangGraph, Groq, Tavily, Streamlit, and SQLite.
 
-## Architecture
+The Streamlit app provides a research workspace, saved project library, source and report downloads, and a human approval gate for email actions.
+
+## At a glance
+
+- **Research workflow:** plan, search, analyze evidence, evaluate gaps, and write reports.
+- **Evidence handling:** retrieved excerpts remain separate from findings and are labeled unverified. A literal quotation match does not establish semantic support.
+- **Durable state:** SQLite stores projects and graph checkpoints, including pending approval interrupts; ChromaDB stores local document chunks.
+- **Human control:** email delivery is a consequential action that requires explicit approval.
+- **Bounded execution:** configurable limits cap research time, sources, downloads, tool calls, and model output.
+
+## How it works
 
 ```mermaid
 flowchart TD
@@ -18,28 +28,29 @@ flowchart TD
     human_review -->|rejected| END
 ```
 
-The source of the compiled graph is exportable to `reports/architecture.mmd` using `app.get_graph().draw_mermaid()`. The graph's actual nodes are `planning`, `agent`, `tools`, `evaluation`, `more_research`, `report`, and `human_review`. Its typed state tracks messages, the objective and plan, source records, findings, tool history, iteration and execution limits, report paths, approval, and status.
-
-The model autonomously chooses among web search, academic search, PDF download/read, citation/source analysis, project history, semantic document retrieval, and report-outline tools. Search results and metadata are saved to SQLite. PDFs may be indexed in persistent ChromaDB with local MiniLM embeddings. Evaluation can loop back for further research, bounded by configurable limits.
-
-Ordinary research does not pause. If the user asks for an email, the model can prepare the request only after a report exists. The graph interrupts with the recipient, report path, and consequence; SMTP delivery runs only after explicit approval. Rejection performs no delivery. SMTP credentials are optional and used only for the approved operation.
+The agent can use web and academic search, PDF download and extraction, citation checks, source analysis, project history, semantic document retrieval, and report tools. Research stops when the evidence is sufficient or a configured budget is reached.
 
 ## Technology
 
-- Python 3.11+
-- LangGraph, LangChain, and Groq (`ChatGroq`)
-- Tavily web search and arXiv paper discovery
-- PyMuPDF PDF extraction
-- Local `sentence-transformers/all-MiniLM-L6-v2` embeddings and persistent ChromaDB
-- SQLite project/source/finding/report history
-- ReportLab PDF reports and Rich CLI
-- LangGraph `SqliteSaver` checkpoints for durable graph state and interrupt recovery
+| Area | Components |
+| --- | --- |
+| Agent workflow | LangGraph, LangChain, Groq `ChatGroq` |
+| Discovery | Tavily web search, arXiv |
+| Documents | PyMuPDF, ChromaDB, local MiniLM embeddings |
+| Persistence | SQLite project memory and `SqliteSaver` checkpoints |
+| Interfaces and reports | Streamlit, Rich CLI, ReportLab |
 
-SQLite stores project records, findings, retrieved evidence, and LangGraph checkpoints across restarts. Pending email approvals can be recovered from the project library. The CLI's resume option restores saved project evidence into a fresh graph thread, while checkpoints for interrupted runs remain available in `research_checkpoints.sqlite3`.
+## Quick start
 
-Retrieved excerpts are stored as **unverified evidence**, not as research findings. Exact quotation matching is recorded separately as a `verbatim_match`; it does not mean the passage semantically supports a claim. Saved findings also default to unverified unless independently reviewed.
+### Requirements
 
-## Setup (Windows PowerShell)
+- Python 3.11 or newer
+- Groq API key and a model available to your account
+- Tavily API key
+
+### Install
+
+In Windows PowerShell, from the repository directory:
 
 ```powershell
 python -m venv .venv
@@ -49,35 +60,45 @@ python -m pip install -r requirements.txt
 Copy-Item .env.example .env
 ```
 
-Edit `.env` locally. Set `GROQ_API_KEY`, a model currently enabled for your Groq account in `GROQ_MODEL`, and `TAVILY_API_KEY`. Never commit `.env`. Groq model availability is validated by an actual model request; this project does not claim a model has been verified before credentials are configured.
+Edit `.env` and set `GROQ_API_KEY`, `GROQ_MODEL`, and `TAVILY_API_KEY`. Keep credentials in `.env`; do not commit that file. Groq model availability is validated by an actual model request.
 
-Optional email configuration (only needed to deliver an approved report): `SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM`. These values remain in `.env`, not SQLite or vector metadata.
-
-Research budgets can be adjusted with `MAX_RESEARCH_ITERATIONS`, `MAX_RESEARCH_SOURCES`, `MAX_RESEARCH_DOWNLOADS`, `MAX_RESEARCH_TOOL_CALLS`, `MAX_RESEARCH_SECONDS`, and `MAX_GROQ_TOKENS_PER_CALL`. Per-run hard ceilings are two additional research cycles, eight sources, two PDF downloads, six tool calls, and 512 tokens per Groq response; these also help fit lower Groq TPM tiers. The Groq client spaces model calls to reduce short-window rate-limit bursts. At the tool-call ceiling, the agent evaluates and reports the evidence already collected instead of failing the run.
-
-## Run
+### Start the app
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
-python main.py
-```
-
-Use the menu to start research, resume a saved project, view history, or exit. A resume restores stored sources and findings, then starts a new graph thread. Research outputs are saved under `reports/<project-id>/`; downloaded PDFs are confined to `documents/<project-id>/papers/`.
-
-## Streamlit research interface
-
-Install the pinned dependencies, then start the web app:
-
-```powershell
-python -m pip install -r requirements.txt
 python -m streamlit run streamlit_app.py
 ```
 
-The interface provides a research workspace, source and report downloads, project history, and an explicit approval panel for email delivery. Keep API keys in the ignored local `.env` file. SQLite-backed approval checkpoints can be recovered from the project library after restarting Streamlit.
+To use the terminal interface instead:
 
-To index a PDF for semantic retrieval, use the agent's `index_pdf_document` tool after downloading it. The first call may download the embedding model from Hugging Face. Indexed text and source/page metadata remain local in `chroma_db/`.
+```powershell
+python main.py
+```
 
-## Evaluation and tests
+Research reports are saved under `reports/<project-id>/`. Downloaded papers are kept under `documents/<project-id>/papers/`. The first PDF indexing operation may download the local embedding model.
+
+## Persistence and evidence
+
+Project records, findings, retrieved evidence, and LangGraph checkpoints persist in SQLite. Pending email approvals can be recovered from the project library after restarting Streamlit. The CLI can restore a project's saved sources, findings, and evidence into a new graph run.
+
+Retrieved excerpts are stored as **unverified evidence**, not as research findings. Evidence records distinguish retrieved text from a citation passage that was found verbatim. `verbatim_match` only confirms a literal match; it does not claim that the passage supports a research claim.
+
+The checkpoint database is `research_checkpoints.sqlite3`; project memory is stored in `research_memory.sqlite3`. Both are local application data and are excluded from Git.
+
+## Evaluation
+
+Latest live run: **5/5 scenarios passed**.
+
+| Scenario | Result | Sources |
+| --- | --- | ---: |
+| `basic-rag` | Passed | 8 |
+| `compare-rag` | Passed | 6 |
+| `agent-limitations` | Passed | 3 |
+| `unsupported-superiority` | Passed | 3 |
+| `email-approval` | Passed | 6 |
+
+The compact, shareable results are in [`evaluation_summary.json`](./evaluation_summary.json). Running the evaluator makes live Groq and Tavily requests, may use API quota, and writes detailed tool arguments and retrieved text to the local `evaluation_results.jsonl`. That detailed log is intentionally excluded from Git.
+
+To run the checks yourself:
 
 ```powershell
 .\.venv\Scripts\Activate.ps1
@@ -85,25 +106,41 @@ python -m pytest -q
 python -m src.evaluation.evaluator
 ```
 
-The evaluator runs the five assignment scenarios and writes actual tool arguments/results, source counts, approval outcome, errors (including nested connection causes), failed graph nodes, and timing to `evaluation_results.jsonl`. If Groq or Tavily credentials are not configured, each scenario is recorded as **blocked** instead of being reported as a successful research run. Email evaluation rejects the request after the approval interrupt, so no external message is sent.
+If credentials are missing, scenarios are recorded as blocked, not successful. The email evaluation stops at the approval interrupt; it does not send an email.
 
-To run the live scenarios yourself, activate the project environment, ensure `GROQ_API_KEY`, `GROQ_MODEL`, and `TAVILY_API_KEY` are set in `.env`, then run `python -m src.evaluation.evaluator`. This makes live Groq and Tavily API requests and overwrites `evaluation_results.jsonl`; it may use your API quota. Do not start a second evaluator while one is already running.
+## Configuration
 
-Latest live evaluation: **5/5 scenarios passed** — `basic-rag` (8 sources), `compare-rag` (6), `agent-limitations` (3), `unsupported-superiority` (3), and `email-approval` (6).
+Research budgets can be adjusted in `.env`:
 
-## Security notes
+| Variable | Purpose |
+| --- | --- |
+| `MAX_RESEARCH_ITERATIONS` | Additional research cycles |
+| `MAX_RESEARCH_SOURCES` | Source limit |
+| `MAX_RESEARCH_DOWNLOADS` | PDF download limit |
+| `MAX_RESEARCH_TOOL_CALLS` | Tool-call limit |
+| `MAX_RESEARCH_SECONDS` | Per-run time limit |
+| `MAX_GROQ_TOKENS_PER_CALL` | Model output limit |
+
+Per-run safety ceilings are two additional cycles, eight sources, two PDF downloads, six tool calls, and 512 model-output tokens. These limits can also help fit lower Groq TPM tiers.
+
+Optional SMTP settings (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USERNAME`, `SMTP_PASSWORD`, and `SMTP_FROM`) are used only for an explicitly approved email action.
+
+## Security
 
 - No arbitrary Python or shell execution tool is exposed.
-- Public PDF downloads reject non-HTTP(S), nonstandard ports, local/private DNS results, credentials in URLs, unsafe project IDs, redirects to non-public hosts, and files over 50 MiB.
-- Local document/report paths are resolved and constrained to their managed directories.
-- API/network operations use timeouts and bounded retries where supported.
-- Sources retain original URLs; citation passage matching is explicitly not treated as semantic proof.
-- High-impact email sending is separate from request preparation and gated by an interrupt.
+- Public PDF downloads reject private/local addresses, unsafe URLs, unsafe project IDs, non-public redirects, and files over 50 MiB.
+- Local document and report paths are constrained to managed directories.
+- Network operations use timeouts and bounded retries where supported.
+- Sources retain their original URLs; literal citation matching is not treated as semantic proof.
+- Email delivery is separate from email preparation and requires an approval interrupt.
 
-## Project deliverables
+## Project files
 
-- `research_answers.md`: Session 06 written research questions and references.
-- `evaluation_results.jsonl`: honest machine-readable evaluation output.
-- `reports/architecture.mmd`: Mermaid exported from the compiled LangGraph.
-- `reports/project_overview.pdf`: generated concise overview, architecture diagram, and evaluation summary.
-- `requirements.txt`, `.env.example`, and `.gitignore`: reproducible project setup and secret/data exclusions.
+- [`streamlit_app.py`](./streamlit_app.py) — Streamlit interface
+- [`main.py`](./main.py) — terminal interface
+- [`src/agent/`](./src/agent/) — LangGraph workflow and state
+- [`src/tools/`](./src/tools/) — research and report tools
+- [`src/memory/`](./src/memory/) — SQLite and vector persistence
+- [`tests/`](./tests/) — automated tests
+- [`reports/architecture.mmd`](./reports/architecture.mmd) — workflow diagram
+- [`reports/project_overview.pdf`](./reports/project_overview.pdf) — project overview

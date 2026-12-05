@@ -1,0 +1,37 @@
+{
+  "completed_at": "2026-12-05",
+  "scenarios_passed": 5,
+  "scenarios_total": 5,
+  "scenarios": [
+    {
+      "scenario_id": "basic-rag",
+      "status": "completed",
+      "success": true,
+      "sources_collected": 8
+    },
+    {
+      "scenario_id": "compare-rag",
+      "status": "completed",
+      "success": true,
+      "sources_collected": 6
+    },
+    {
+      "scenario_id": "agent-limitations",
+      "status": "completed",
+      "success": true,
+      "sources_collected": 3
+    },
+    {
+      "scenario_id": "unsupported-superiority",
+      "status": "completed",
+      "success": true,
+      "sources_collected": 3
+    },
+    {
+      "scenario_id": "email-approval",
+      "status": "completed",
+      "success": true,
+      "sources_collected": 6
+    }
+  ]
+}

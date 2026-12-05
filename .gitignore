@@ -25,3 +25,4 @@ reports/*
 !reports/project_overview.pdf
 documents/*
 !documents/.gitkeep
+evaluation_results.jsonl
